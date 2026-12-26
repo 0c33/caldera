@@ -21,13 +21,23 @@ inline constexpr int kCudaCCMajor = kCudaCC / 10;
 inline constexpr int kCudaCCMinor = kCudaCC % 10;
 
 #if defined(BASALT_BACKEND_HIP)
-/// Whether a card of compute capability major.minor runs this build's main kernels (RDNA 2 = 10.3+, RDNA 3 = 11.x, RDNA 4 = 12.x).
-inline constexpr bool cuda_cc_is_ours(int major, int minor) { return major >= 11 || (major == 10 && minor >= 3); }
+/// Whether this build holds kernels for gfx906 (Vega 20: MI50, MI60, Radeon VII), which HIP reports as 9.0.
+inline constexpr bool hip_built_for_gfx906() {
+    for (const char* p = BASALT_HIP_ARCHES_STR; *p; ++p)
+        if (p[0] == 'g' && p[1] == 'f' && p[2] == 'x' && p[3] == '9' && p[4] == '0' && p[5] == '6') return true;
+    return false;
+}
+/// Whether a card of compute capability major.minor runs this build's main kernels (Vega 20 = 9.0 in a gfx906 build, RDNA 2 = 10.3+,
+/// RDNA 3 = 11.x, RDNA 4 = 12.x).
+inline constexpr bool cuda_cc_is_ours(int major, int minor) {
+    if (major == 9) return minor == 0 && hip_built_for_gfx906();
+    return major >= 11 || (major == 10 && minor >= 3);
+}
 
 /// "gfx1201;gfx1101", for messages.
 inline std::string cuda_cc_name() { return BASALT_HIP_ARCHES_STR; }
 /// "RDNA3/RDNA4 (gfx1201;gfx1101)", for messages.
-inline std::string cuda_cc_dotted() { return std::string("AMD RDNA (") + BASALT_HIP_ARCHES_STR + ")"; }
+inline std::string cuda_cc_dotted() { return std::string("AMD (") + BASALT_HIP_ARCHES_STR + ")"; }
 #else
 /// Whether a card of compute capability major.minor runs this build's main kernels.
 inline constexpr bool cuda_cc_is_ours(int major, int minor) { return major == kCudaCCMajor && minor == kCudaCCMinor; }

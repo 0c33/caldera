@@ -47,6 +47,15 @@ inline constexpr const char* kBackendName = "CUDA";
 #define BASALT_HIP_GFX12 1
 #endif
 #endif
+// GFX9 (Vega 20: MI50, MI60, Radeon VII). Waves have 64 lanes only, so one wave runs two 32-lane warps side by side: lanes
+// 0..31 are one warp, 32..63 the next. ds_bpermute reaches all 64 lanes, so a shuffle of width 32 stays inside its warp as
+// it is; the lane number and the votes are cut to the caller's half below. There is no WMMA: the kernels take the dot2 / dot4
+// paths written for RDNA 2 (BASALT_HIP_GFX103).
+#if defined(__gfx906__)
+#ifndef BASALT_HIP_GFX9
+#define BASALT_HIP_GFX9 1
+#endif
+#endif
 #endif
 
 
@@ -504,6 +513,26 @@ __device__ __forceinline__ unsigned int __vsub4(unsigned int a, unsigned int b) 
 // ROCm HIP's *_sync warp primitives require a 64-bit mask (uint64_t), whereas CUDA code passes 32-bit 0xFFFFFFFFu.
 // Promote any integer mask to uint64_t so all Wave32 kernels work unchanged.
 namespace basalt_hip_warp {
+#if defined(BASALT_HIP_GFX9)
+// Two 32-lane warps share a wave: the caller's half of a 64-lane vote, and the lane number inside its warp.
+__device__ __forceinline__ unsigned lane32() { return __builtin_amdgcn_mbcnt_hi(-1, __builtin_amdgcn_mbcnt_lo(-1, 0)) & 31u; }
+__device__ __forceinline__ uint64_t half32(uint64_t wave_mask) {
+    const unsigned lane = __builtin_amdgcn_mbcnt_hi(-1, __builtin_amdgcn_mbcnt_lo(-1, 0));
+    return (lane & 32u) ? (wave_mask >> 32) : (wave_mask & 0xFFFFFFFFull);
+}
+template <typename T>
+__device__ __forceinline__ T shfl_sync(uint64_t, T var, int srcLane, int width = 32) {
+    return ::__shfl(var, srcLane, width);
+}
+template <typename T>
+__device__ __forceinline__ T shfl_down_sync(uint64_t, T var, unsigned int delta, int width = 32) {
+    return ::__shfl_down(var, delta, width);
+}
+template <typename T>
+__device__ __forceinline__ T shfl_up_sync(uint64_t, T var, unsigned int delta, int width = 32) {
+    return ::__shfl_up(var, delta, width);
+}
+#else
 template <typename T>
 __device__ __forceinline__ T shfl_sync(uint64_t mask, T var, int srcLane, int width = 32) {
     return ::__shfl_sync(mask, var, srcLane, width);
@@ -516,6 +545,7 @@ template <typename T>
 __device__ __forceinline__ T shfl_up_sync(uint64_t mask, T var, unsigned int delta, int width = 32) {
     return ::__shfl_up_sync(mask, var, delta, width);
 }
+#endif
 #if defined(__HIP_DEVICE_COMPILE__) && (defined(__GFX10__) || defined(__GFX11__) || defined(__GFX12__))
 __device__ __forceinline__ uint32_t dpp_xor32(uint32_t bits, int laneMask) {
     const int x = static_cast<int>(bits);
@@ -545,8 +575,21 @@ __device__ __forceinline__ T shfl_xor_sync(uint64_t mask, T var, int laneMask, i
         }
     }
 #endif
+#if defined(BASALT_HIP_GFX9)
+    return ::__shfl_xor(var, laneMask, width);
+#else
     return ::__shfl_xor_sync(mask, var, laneMask, width);
+#endif
 }
+#if defined(BASALT_HIP_GFX9)
+__device__ __forceinline__ uint64_t ballot_sync(uint64_t, int predicate) { return half32(::__ballot(predicate)); }
+__device__ __forceinline__ int any_sync(uint64_t, int predicate) { return half32(::__ballot(predicate)) != 0; }
+__device__ __forceinline__ int all_sync(uint64_t, int predicate) { return half32(::__ballot(!predicate)) == 0; }
+template <typename T>
+__device__ __forceinline__ uint64_t match_any_sync(uint64_t, T value) {
+    return half32(::__match_any(value));
+}
+#else
 __device__ __forceinline__ uint64_t ballot_sync(uint64_t mask, int predicate) {
     return ::__ballot_sync(mask, predicate);
 }
@@ -560,6 +603,7 @@ template <typename T>
 __device__ __forceinline__ uint64_t match_any_sync(uint64_t mask, T value) {
     return ::__match_any_sync(mask, value);
 }
+#endif
 template <typename T>
 __device__ __forceinline__ T reduce_add_sync(uint64_t mask, T value) {
 #pragma unroll
@@ -643,8 +687,11 @@ __device__ __forceinline__ uint32_t byte_perm(uint32_t x, uint32_t y, uint32_t s
 #define __reduce_or_sync(mask, v)   basalt_hip_warp::reduce_or_sync(static_cast<uint64_t>(mask), (v))
 #define __reduce_xor_sync(mask, v)  basalt_hip_warp::reduce_xor_sync(static_cast<uint64_t>(mask), (v))
 #define __syncwarp(...)             basalt_hip_warp::syncwarp(__VA_ARGS__)
+#if defined(BASALT_HIP_GFX9)
+#define __lane_id()                 basalt_hip_warp::lane32()
+#endif
 
-#if defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__)
+#if defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || defined(BASALT_HIP_GFX9)
 #ifndef BASALT_HIP_GFX103
 #define BASALT_HIP_GFX103 1
 #endif

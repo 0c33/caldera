@@ -21,6 +21,7 @@
 #if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
 #include <cmath>
 #include <cstdlib>
+#include <mutex>
 #include <type_traits>
 
 namespace basalt::prefill::fp4_dense {
@@ -705,16 +706,38 @@ void swiglu_f32(const void* w_gate, const void* w_up, const float* s_gate, const
     fp4_swiglu_hip_kernel<true><<<grid, 256, 0, (cudaStream_t) stream>>>(
         wgc, wgs, s_gate, wuc, wus, s_up, rows, K, ac, as, gs, tokens, dst, ld);
 }
+// The SwiGLU rows before they are quantized, on a card where hipMallocAsync fails (Vega 20): one buffer per card that only
+// grows, after waiting for the card. The prompt path runs its chunks on one stream per card, in turn, so they can share it.
+static float* swiglu_scratch(size_t bytes) {
+    struct Buf { void* p; size_t n; };
+    static Buf bufs[16] = {};
+    static std::mutex mu;
+    int dev = 0;
+    if (hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 16) return nullptr;
+    std::lock_guard<std::mutex> lock(mu);
+    Buf& b = bufs[dev];
+    if (b.n < bytes) {
+        if (b.p) { (void) hipDeviceSynchronize(); (void) hipFree(b.p); b = {}; }
+        if (hipMalloc(&b.p, bytes) != hipSuccess) { b = {}; return nullptr; }
+        b.n = bytes;
+    }
+    return static_cast<float*>(b.p);
+}
 void swiglu_quantize_static(const void* w_gate, const void* w_up, const float* s_gate, const float* s_up, int64_t rows,
                             int64_t K, const void* act, const float* gs, int64_t tokens, const float* input_scale, void* out,
                             float* out_gs, void* stream) {
     if (tokens <= 0 || rows <= 0) return;
     float* tmp = nullptr;
     const size_t bytes = (size_t) tokens * (size_t) rows * sizeof(float);
-    (void) hipMallocAsync(&tmp, bytes, (hipStream_t) stream);
+    const bool pooled = hipMallocAsync(&tmp, bytes, (hipStream_t) stream) == hipSuccess && tmp;
+    if (!pooled) {
+        (void) hipGetLastError();
+        tmp = swiglu_scratch(bytes);
+        if (!tmp) return;   // its error is left for the caller's check
+    }
     swiglu_f32(w_gate, w_up, s_gate, s_up, rows, K, act, gs, tokens, tmp, rows, stream);
     quantize_static(tmp, tokens, rows, rows, input_scale, out, out_gs, stream);
-    (void) hipFreeAsync(tmp, (hipStream_t) stream);
+    if (pooled) (void) hipFreeAsync(tmp, (hipStream_t) stream);
 }
 
 }  // namespace basalt::prefill::fp4_dense
