@@ -4,6 +4,9 @@
 #include "window_gemm_kernels.hpp"
 
 #include "basalt/gpu/runtime.hpp"
+#if defined(BASALT_V20)
+#include "basalt/kernels/nvfp4_v20.hpp"
+#endif
 #if !defined(BASALT_BACKEND_HIP)
 #include <cuda_bf16.h>
 #endif
@@ -402,10 +405,16 @@ void workspace_need(const Call& c, std::size_t& partial_floats, std::size_t& tic
     const Plan p = plan_for(c);
     partial_floats = p.ks > 1 ? (size_t) p.ks * kRows * part_rows(c) : 0;
     tickets = p.ks > 1 ? (size_t) p.tiles : 0;
+#if defined(BASALT_V20)
+    if (c.fmt == Format::Nvfp4 || c.fmt == Format::Bf16) partial_floats = std::max(partial_floats, v20::workspace_floats(c));   // the int8 rows of a tiled matrix
+#endif
 }
 
 void gemm(const Call& c, const void* act, int T, const Workspace& ws, void* stream) {
     if (T <= 0) return;
+#if defined(BASALT_V20)
+    if ((c.fmt == Format::Nvfp4 || c.fmt == Format::Bf16) && v20::tiled(c.m[0].w)) return v20::gemm(c, act, T, ws, stream);
+#endif
     const int groups = (T + kRows - 1) / kRows;
     if (groups > 1 && c.fmt == Format::F8) {   // FP8 slices K inside a block: its row groups run as calls of their own
         for (int r0 = 0; r0 < T; r0 += kRows) {

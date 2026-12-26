@@ -1,4 +1,5 @@
 // src/kernels/cuda/gqa_attn.cu - see include/basalt/kernels/gqa_attn.hpp.
+#include "basalt/kernels/attn_v20.hpp"
 #include "basalt/kernels/gqa_attn.hpp"
 #include "basalt/kernels/kv_cells.cuh"
 #include "basalt/kernels/kv_fp4.cuh"
@@ -2366,6 +2367,13 @@ void gqa_window_attn_segs(const float* q, int n_head, int n_kv, int head_dim, co
         }
     }
     const cudaStream_t s = (cudaStream_t) stream;
+#if defined(BASALT_V20)
+    if (wide && v20::window_attn(q, n_head, n_kv, head_dim, segs, n_seg, scratch,
+                                 gqa_decode_scratch_floats(scratch_cells, d.row0[n_seg], n_head, head_dim), out, out16, stream)) {
+        check("gqa window attention");
+        return;
+    }
+#endif
     if (head_dim == 128) launch_segs<128>(q, n_head, n_kv, d, scratch, n_chunks, out, s, nullptr, out16, wide);
     else launch_segs<256>(q, n_head, n_kv, d, scratch, n_chunks, out, s, nullptr, out16, wide);
 }
