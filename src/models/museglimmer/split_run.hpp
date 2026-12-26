@@ -3,8 +3,9 @@
 // the main card embeds and runs its layers, then each card waits for the rows of the card before it in page-locked mapped
 // memory (fp32 residual and the next layer's bf16 input, so the cut rounds nothing), runs its layers and hands on; the
 // last card hands its final-normed rows back, and the main card runs the head and the draws. A prompt chunk or a picture
-// runs each card's prompt path in turn, the rows crossing by a device-to-device copy (staged by the driver without peer
-// access).
+// runs each card's prompt path in turn, the rows crossing through page-locked memory with room for two chunks, so that a card
+// goes on to the next chunk while the card after it runs this one; the drafter's share of a chunk (the later cards' taps, the
+// commit) waits until the main card is through the next one.
 #pragma once
 
 #include "basalt/core/graph.hpp"
@@ -27,7 +28,11 @@ struct SplitShared {
         int dev = 0;
         cudaStream_t stream = nullptr;     ///< the card's windows and prompt chunks
         std::unique_ptr<Shared> sh;        ///< its forward scratch (no head) and its prompt path
-        cudaEvent_t done = nullptr;        ///< a prompt chunk's layers on it are done
+        // a prompt chunk of set 0 or 1 (in turn):
+        cudaEvent_t sent[2] = {};          ///< its rows are out to the card after this one
+        cudaEvent_t taken[2] = {};         ///< its rows are in from the card before
+        cudaEvent_t through[2] = {};       ///< it is through this card's layers
+        uint8_t* rows[2] = {};             ///< its rows on their way in: page-locked memory
     };
     std::vector<Card> cards;               ///< [card]; [0] the main card's: its event only (the sessions' scratch is Shared)
     /// What card c (>= 1) reads from the card before it: the residual [rows][n_embd] fp32, the next layer's attention input
@@ -44,6 +49,15 @@ struct SplitShared {
     std::vector<float*> tap;
     uint32_t* ret_flag = nullptr;
     std::vector<void*> host;               ///< the page-locked allocations
+    void* taps = nullptr;                  ///< the main card's second tap sum (PromptPath::tap_sets)
+    void* tap_rows = nullptr;              ///< the later cards' tap rows, mapped page-locked memory
+    /// The last prompt chunk, until split_finish has run its drafter's share: its rows (0: none), position and set, and
+    /// whether the drafter takes them (a picture's rows it does not).
+    struct Tail {
+        int rows = 0, set = 0;
+        int64_t pos0 = 0;
+        bool commit = false;
+    } tail;
     /// The batch windows' graphs (one a card) by composition: a split runs its windows itself (BatchSession::batch_captured).
     model::GraphLru<std::vector<core::CapturedGraph>> batch{128};
 

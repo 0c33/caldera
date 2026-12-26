@@ -52,10 +52,20 @@ public:
     cudaStream_t beside_stream() const { return beside_; }
     /// The drafter's view of a chunk: tap j is the residual after layer kTapLayers[j] (Session::drafter_tap), through its
     /// block of fc into the chunk's tap sum (drafter.cpp). A no-op without a drafter.
-    /// On a split's later card the tap's packed rows go to the main card's path (taps_to) and its block runs there, in j order.
+    /// On a split's later card the tap's packed rows go to the main card's path (taps_to), whose late_taps runs their blocks.
     void drafter_tap(int j, const float* x, int rows, cudaStream_t st);
-    /// [split] A later card's taps: into the main card's activation buffer on `main_st`.
-    void taps_to(PromptPath* main, cudaStream_t main_st) { main_ = main, main_st_ = main_st; }
+    /// [split] A later card's taps: into the main card's rows of set `set`.
+    void taps_to(PromptPath* main, int set) { main_ = main, set_ = set; }
+    /// [split] The main card's path, which starts a chunk while the later cards still run the one before: two sets of the tap sum
+    /// and of the rows of the taps from `first` on (the later cards'), a chunk's in one, the next chunk's in the other: the second
+    /// sum tap_sum_bytes on the main card, the rows tap_rows_bytes in mapped page-locked memory, both the caller's.
+    static size_t tap_sum_bytes(const Geometry& g);
+    static size_t tap_rows_bytes(const Geometry& g, int first);
+    void tap_sets(void* sum, void* rows, int first);
+    /// The set that a chunk's taps go to from here on.
+    void use_taps(int set) { dacc_ = daccs_[set] ? daccs_[set] : dacc_; }
+    /// The later cards' taps of set `set` into its sum, in layer order (their rows are on the main card).
+    void late_taps(int set, int rows, cudaStream_t st);
     /// The last chunk's rows (its tap sum) into a session's drafter rings at pos0 .. (drafter.cpp).
     void draft_commit(DraftState& ds, int rows, int64_t pos0, cudaStream_t st);
     /// Layers l0 .. l1 - 1 of a chunk of `rows` rows at positions `pos` (device, pos0..). l0 == 0: from the embedded rows
@@ -67,10 +77,11 @@ public:
     float* xn_rows() const { return tmp_; }    ///< the next STQ layer's normed input rows [kChunk][E] (fp32)
     void* a4_rows() const { return a4_; }      ///< a product's input rows as NVFP4 (fp4_dense::act_bytes(rows, cols))
     float* gs_rows() const { return gs_; }     ///< and their token scales [kChunk]
+    static size_t act_rows_bytes(int64_t rows, int64_t cols);   ///< bytes of `rows` such input rows
 
 private:
-    /// Project the packed rows in dact_ and add them to the tap sum, in layer order.
-    void project_tap(int j, int rows, cudaStream_t st);
+    /// Project the packed rows `act` and add them to the tap sum, in layer order.
+    void project_tap(int j, const void* act, int rows, cudaStream_t st);
     struct Carve;
     void layout(Carve& c, const Geometry& g, bool drafter, bool has_stq = false, bool force_blas = false);
     /// [drafter] y [rows][ld] = act (bf16 [rows][w.K]) times w (NVFP4, its values written out as bf16), on the BF16 tensor
@@ -95,14 +106,18 @@ private:
     bool need_blas_ = false;                                    // true when drafter taps need rocBLAS/cuBLAS fallback
     std::unique_ptr<MainCardBlas> main_bits_;                   // [split] on a later card: the main card's algorithms
     PromptPath* main_ = nullptr;                                // [split] on a later card: the main card's path, its taps' home
-    cudaStream_t main_st_ = nullptr;
-    cudaEvent_t tap_sent_ = nullptr, tap_used_ = nullptr;       // a tap's rows on the main card, and taken there
+    int set_ = 0;                                               // and the set its taps go to
+    void *tap_sum_ = nullptr, *tap_rows_ = nullptr;             // [split] the main card's: tap_sets' room, the first late tap
+    int first_late_ = 0;
+    float* daccs_[2] = {};                                      // its two tap sums, the first the path's own
+    uint16_t* late_[2][5] = {};                                 // [set][tap]: a later card's tap rows (mapped)
     void* blas_ws_ = nullptr;
     float* zero_ = nullptr;                                     // the products' beta
     float* dacc_ = nullptr;                                     // with a drafter: the chunk's tap sum [C][E]
     void* dact_ = nullptr;                                      // and its bf16 rows [C][E] (a tap's, then the context's)
     int32_t* cpos_ = nullptr;                                   // and the rows' positions [C][3]
     int32_t* cpos_h_ = nullptr;                                 // (pinned staging)
+    cudaEvent_t cpos_read_ = nullptr;                           // the last commit's staging read
     cudaEvent_t pace_[2] = {};         // a paced chunk's last two slices
     cudaStream_t beside_ = nullptr;
 };

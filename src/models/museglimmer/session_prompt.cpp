@@ -23,20 +23,22 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     const cudaStream_t ps = r.beside ? sh_->prompt.beside_stream() : stream_;
     if (r.beside) cudaStreamSynchronize(stream_);   // after the session's own work
     int windows = 0;
+    const bool split = m_.cut().split();
+    if (split) sh_->split->tail.rows = 0;
     for (int t0 = 0; t0 < r.n_tokens;) {
         if (r.stop && r.stop()) break;
         const int64_t at = r.pos + t0;
         const int n = (int) std::min<int64_t>(r.n_tokens - t0, (at / kChunk + 1) * kChunk - at);
         if ((at + n - 1) % kChunk >= kRows) {   // the prompt path
             try {
-                if (m_.cut().split()) split_prompt(r.tokens + t0, nullptr, n, at);
+                if (split) split_prompt(r.tokens + t0, nullptr, n, at);   // the later cards run on beside the next chunk
                 else sh_->prompt.chunk(r.tokens + t0, n, at, caches_, ps, r.beside);
             } catch (const std::exception& e) {
                 return {model::Status::Error, std::string("museglimmer: the prompt: ") + e.what()};
             }
-            if (ds_) sh_->prompt.draft_commit(*ds_, n, at, ps);
+            if (ds_ && !split) sh_->prompt.draft_commit(*ds_, n, at, ps);
             if (!check(err)) return {model::Status::Error, "museglimmer: " + err};
-            if (cudaStreamSynchronize(ps) != cudaSuccess) return {model::Status::Error, "museglimmer: the prompt failed"};
+            if (!split && cudaStreamSynchronize(ps) != cudaSuccess) return {model::Status::Error, "museglimmer: the prompt failed"};
             hist_.insert(hist_.end(), r.tokens + t0, r.tokens + t0 + n);
             head_rows_ = 0;     // no logits for these rows
         } else if (r.beside) {   // the side scratch, launched direct (a graph holds the scratch it was captured on)
@@ -49,6 +51,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
             if (!check(err) || cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "museglimmer: the prompt failed"};
             hist_.insert(hist_.end(), r.tokens + t0, r.tokens + t0 + n);
         } else {
+            if (split && !split_flush()) return {model::Status::Error, "museglimmer: the prompt failed"};
             if (!forward(r.tokens + t0, n, at, 0, err)) return {model::Status::Error, "museglimmer: " + err};
             draft_commit(x_->draft.dacc, n, at, stream_);
             hist_.insert(hist_.end(), r.tokens + t0, r.tokens + t0 + n);
@@ -60,7 +63,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
             r.progress(t0);
         }
     }
-    if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "museglimmer: the prompt failed"};
+    if ((split && !split_flush()) || cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "museglimmer: the prompt failed"};
     stale_ = false;
     return {};
 }
@@ -147,6 +150,7 @@ model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t
     stale_ = true;   // until the rows are in
     std::string err;
     const int E = g_.n_embd;
+    if (m_.cut().split()) sh_->split->tail.rows = 0;
     for (int t0 = 0; t0 < n_rows;) {   // pieces of the canonical grid, as prefill_chunk reads a prompt
         const int64_t at = pos + t0;
         const int n = (int) std::min<int64_t>(n_rows - t0, (at / kChunk + 1) * kChunk - at);
@@ -161,7 +165,7 @@ model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t
         t0 += n;
     }
     head_rows_ = 0;   // no logits for these rows
-    if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "museglimmer: the picture failed"};
+    if ((m_.cut().split() && !split_flush()) || cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "museglimmer: the picture failed"};
     stale_ = false;
     return {};
 }

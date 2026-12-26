@@ -163,7 +163,7 @@ public:
 
     // ---- conversations: the global layers' cells by position (save_cells / restore_cells), the window rings by checkpoint
     // (running_state). A checkpoint at `pos` holds a ring's cells of the window's positions before `pos`, the only ones a
-    // row at `pos` or later reads; the ring holds them while the session has not run more than kChunk rows past `pos`.
+    // row at `pos` or later reads; the ring holds them while the session has not run more than kRingSlack rows past `pos`.
     // session_state.cpp
     size_t running_bytes() const override;
     model::Result running_state(int64_t pos, bool save, core::RunningState& st) override;
@@ -226,6 +226,8 @@ private:
     void split_card_body(int card, int rows, int64_t full_keys);
     void split_main_body(int rows, int head, int64_t full_keys, float* logits);
     void split_prompt(const int32_t* tokens, const float* rows, int n, int64_t pos0);
+    void split_finish(const SplitShared::Tail& t);
+    bool split_flush();
     bool split_sync() const;
     // batch_draft.cpp: draft_begin of ss[0..count) (sessions of this model), as passes of as many blocks as the main
     // scratch's rows hold

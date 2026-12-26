@@ -48,26 +48,25 @@ void PromptPath::drafter_tap(int j, const float* x, int rows, cudaStream_t st) {
     // Pack where the residual lives. Only the BF16 input to the projection crosses the split.
     wg::pack(x, E, E, rows, dact_, st);
     if (main_) {
-        int dev = 0;
-        cudaGetDevice(&dev);
-        cudaMemcpyPeerAsync(main_->dact_, m_->device(), dact_, dev, (size_t) rows * E * sizeof(uint16_t), st);
-        cudaEventRecord(tap_sent_, st);
-        {
-            const core::OnDevice on(m_->device());
-            cudaStreamWaitEvent(main_st_, tap_sent_, 0);
-            main_->project_tap(j, rows, main_st_);
-            cudaEventRecord(tap_used_, main_st_);
-        }
-        cudaStreamWaitEvent(st, tap_used_, 0);
+        cudaMemcpyAsync(main_->late_[set_][j], dact_, (size_t) rows * E * sizeof(uint16_t), cudaMemcpyDeviceToHost, st);
         return;
     }
-    project_tap(j, rows, st);
+    project_tap(j, dact_, rows, st);
 }
 
-void PromptPath::project_tap(int j, int rows, cudaStream_t st) {
+void PromptPath::late_taps(int set, int rows, cudaStream_t st) {
+    if (!m_->has_drafter()) return;
+    use_taps(set);
+    for (int j = first_late_; tap_rows_ && j < kTaps; ++j) {
+        cudaMemcpyAsync(dact_, late_[set][j], (size_t) rows * m_->geo().n_embd * sizeof(uint16_t), cudaMemcpyHostToDevice, st);
+        project_tap(j, dact_, rows, st);
+    }
+}
+
+void PromptPath::project_tap(int j, const void* act, int rows, cudaStream_t st) {
     const int E = m_->geo().n_embd;
     // the chunk's MLP output is spent once its layer has ended
-    product(m_->drafter().fc[j], j == 0 ? dacc_ : mlp_, E, dact_, rows, st);
+    product(m_->drafter().fc[j], j == 0 ? dacc_ : mlp_, E, act, rows, st);
     if (j > 0) bk::add_scaled(dacc_, mlp_, nullptr, (int64_t) rows * E, st);
 }
 
@@ -91,7 +90,9 @@ void PromptPath::draft_commit(DraftState& ds, int rows, int64_t pos0, cudaStream
     };
     const int64_t kd = (int64_t) w.g.n_kv * w.g.hd;
     Ops ops{*this, w, kd, st};
+    cudaEventSynchronize(cpos_read_);
     upload_positions(cpos_h_, cpos_, rows, pos0, st);
+    cudaEventRecord(cpos_read_, st);
     wg::norm_pack(dacc_, w.hidden_norm, w.g.eps, g.n_embd, rows, dact_, nullptr, st);
     spec::dflash2::context_layers(ops, w.g.layers, draft_shape(g), dact_, tmp_, tmp_ + (size_t) rows * kd, cpos_, rows, ds.dk.data(),
                                   ds.dv.data(), pos0, ds.cells, st);

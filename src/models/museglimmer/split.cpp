@@ -2,6 +2,7 @@
 #include "models/museglimmer/split.hpp"
 
 #include "models/museglimmer/model.hpp"
+#include "models/museglimmer/prompt.hpp"
 
 #include "basalt/core/card_link.hpp"
 #include "basalt/core/device.hpp"
@@ -59,6 +60,9 @@ namespace {
 constexpr uint64_t kMiB = 1ull << 20;
 constexpr uint64_t kCardSlack = 256 * kMiB;   // a card's cuBLAS handle and what its first launches load
 
+// The main card's second tap sum (PromptPath::tap_sets).
+uint64_t tap_sum_bytes(const Geometry& g, bool draft) { return draft && g.draft.layers > 0 ? PromptPath::tap_sum_bytes(g) : 0; }
+
 // The main card's own part: the embedding, the head, the final norm and the drafter when it runs (the image encoder's
 // weights are not on the card: the tower is staged in RAM), the head's scratch and the side scratch beyond a later
 // card's, every session's own buffers and fixed region, and the image encoder's room beyond the prompt path's buffers it
@@ -73,7 +77,7 @@ uint64_t main_fixed_bytes(const Pack& pack, int64_t context, KvType kv, int sess
     const uint64_t all = attach_bytes(pack, context, kv, sessions, draft), later = later_card_bytes(g, sessions, draft, pack.has_stq);
     n += all > later ? all - later : 0;
     n += (uint64_t) std::max(sessions, 1) * (kSessionOwn + pool_fixed_bytes(g, draft));
-    return n + vision_room(pack, vision, draft);
+    return n + tap_sum_bytes(g, draft) + vision_room(pack, vision, draft);
 }
 
 // What every card holds whatever its layers: its scratch, prompt path, rotary tables, cuBLAS and each slot's graphs.
@@ -145,7 +149,7 @@ model::Result MuseGlimmerModel::split_fit(int64_t want, uint64_t vision_extra) {
         core::KvFloorShape shape = kv_floor_shape(pack_, kv_, want, n_sess, has_drafter(), gran, cut_.begin(c), cut_.end(c), c == 0);
         shape.label = "CUDA" + std::to_string(device_of(c));
         const uint64_t own =
-            c == 0 ? shared_bytes(g, want, kv_, n_sess, has_drafter(), pack_.has_stq) + kSessionOwn
+            c == 0 ? shared_bytes(g, want, kv_, n_sess, has_drafter(), pack_.has_stq) + kSessionOwn + tap_sum_bytes(g, has_drafter())
                    : later_card_bytes(g, n_sess, has_drafter(), pack_.has_stq) + kCardSlack;
         const uint64_t need = own + spare + shape.plan.conv(want) + taken;
         if (need > free_b) {

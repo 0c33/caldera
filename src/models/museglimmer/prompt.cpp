@@ -87,6 +87,8 @@ void PromptPath::layout(Carve& c, const Geometry& g, bool drafter, bool has_stq,
     }
 }
 
+size_t PromptPath::act_rows_bytes(int64_t rows, int64_t cols) { return fp4d::act_bytes(rows, cols); }
+
 uint64_t PromptPath::bytes(const Geometry& g, bool drafter, bool has_stq) {
     PromptPath p;
     Carve c;
@@ -98,8 +100,7 @@ PromptPath::~PromptPath() {
     for (cudaEvent_t e : {pace_[0], pace_[1]})
         if (e) cudaEventDestroy(e);
     if (beside_) cudaStreamDestroy(beside_);
-    if (staged_) cudaEventDestroy(staged_);
-    for (cudaEvent_t e : {tap_sent_, tap_used_})
+    for (cudaEvent_t e : {staged_, cpos_read_})
         if (e) cudaEventDestroy(e);
     if (io_h_) cudaFreeHost(io_h_);
     if (cpos_h_) cudaFreeHost(cpos_h_);
@@ -113,6 +114,7 @@ bool PromptPath::init(const MuseGlimmerModel& m, std::string& err) {
     if (cudaMallocHost((void**) &io_h_, 2 * (size_t) kChunk * 4) != cudaSuccess ||
         (use_draft && cudaMallocHost((void**) &cpos_h_, 3 * (size_t) kChunk * 4) != cudaSuccess) ||
         cudaEventCreateWithFlags(&staged_, cudaEventDisableTiming) != cudaSuccess ||
+        cudaEventCreateWithFlags(&cpos_read_, cudaEventDisableTiming) != cudaSuccess ||
         cudaEventCreateWithFlags(&pace_[0], cudaEventDisableTiming) != cudaSuccess ||
         cudaEventCreateWithFlags(&pace_[1], cudaEventDisableTiming) != cudaSuccess) {
         cudaGetLastError();
@@ -140,14 +142,6 @@ bool PromptPath::init(const MuseGlimmerModel& m, std::string& err) {
         if (later_split) {   // [split] a later card: its products take the main card's algorithms
             main_bits_ = std::make_unique<MainCardBlas>();
             if (!main_bits_->init(m.device(), err)) return false;
-            bool ok = cudaEventCreateWithFlags(&tap_sent_, cudaEventDisableTiming) == cudaSuccess;
-            const core::OnDevice on(m.device());
-            ok = ok && cudaEventCreateWithFlags(&tap_used_, cudaEventDisableTiming) == cudaSuccess;
-            if (!ok) {
-                cudaGetLastError();
-                err = "cannot create the prompt path's tap events";
-                return false;
-            }
         }
         cublasSetMathMode(h, CUBLAS_DEFAULT_MATH);
         cublasSetPointerMode(h, CUBLAS_POINTER_MODE_DEVICE);   // the matrices' tensor scales are on the device
@@ -177,7 +171,21 @@ bool PromptPath::unpark(std::string& err) {
     c = Carve{static_cast<uint8_t*>(base_)};
     layout(c, m_->geo(), use_draft, has_stq, need_blas_);
     if (zero_) cudaMemset(zero_, 0, sizeof(float));
+    tap_sets(tap_sum_, tap_rows_, first_late_);
     return true;
+}
+
+size_t PromptPath::tap_sum_bytes(const Geometry& g) { return (size_t) kChunk * g.n_embd * 4; }
+size_t PromptPath::tap_rows_bytes(const Geometry& g, int first) { return 2 * (size_t) (kTaps - first) * kChunk * g.n_embd * 2; }
+
+void PromptPath::tap_sets(void* sum, void* rows, int first) {
+    tap_sum_ = sum, tap_rows_ = rows, first_late_ = first;
+    if (!sum) return;
+    static_assert(kTaps <= 5);
+    daccs_[0] = dacc_, daccs_[1] = static_cast<float*>(sum);
+    uint16_t* at = static_cast<uint16_t*>(rows);
+    for (auto& set : late_)
+        for (int j = first; j < kTaps; ++j, at += (size_t) kChunk * m_->geo().n_embd) set[j] = at;
 }
 
 const int32_t* PromptPath::positions(int rows, int64_t pos0, cudaStream_t st) {
