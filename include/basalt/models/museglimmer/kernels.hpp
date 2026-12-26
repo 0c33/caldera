@@ -174,6 +174,8 @@ struct TreeCompact {
 void tree_compact(const TreeCompact& t, void* stream);
 size_t attn_scratch_floats(int rows, int n_head, int hd);
 void attn_decode(const Attn& a, int rows, void* stream);
+/// attn_decode without a kernel of one architecture's own (gfx906 has one): `scratch` holds its chunks' sums after the call.
+void attn_decode_generic(const Attn& a, int rows, void* stream);
 
 /// The prompt attention: `rows` consecutive positions pos0.. of one conversation, each over the keys attn_decode gives it,
 /// read from the cache (the rows' own keys written by attn_prep first: a window layer's ring holds the window and the
@@ -189,8 +191,12 @@ struct AttnPrompt {
     KvType kv_type = KvType::F16;
     SegKv kv;
     float* out = nullptr;                ///< [rows][n_head][hd]
+    float* scratch = nullptr;            ///< BASALT_V20: attn_prompt_scratch_floats for gfx906's own kernel; null: the one below
 };
 void attn_prompt(const AttnPrompt& a, int rows, void* stream);
+#if defined(BASALT_V20)
+size_t attn_prompt_scratch_floats(int rows, int n_head);
+#endif
 
 // ---- glue -------------------------------------------------------------------------------------------------------------
 

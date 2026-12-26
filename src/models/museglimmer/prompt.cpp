@@ -4,6 +4,7 @@
 #include "basalt/core/on_device.hpp"
 #include "basalt/model/beside.hpp"
 #include "basalt/kernels/nvfp4_planes.hpp"
+#include "basalt/kernels/nvfp4_v20.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/window_gemm.hpp"
 #include "basalt/prefill/fp4_dense.hpp"
@@ -21,7 +22,11 @@ namespace basalt::models::museglimmer {
 
 namespace wg = basalt::kernels::wgemm;
 namespace bk = basalt::kernels;
+#if defined(BASALT_V20)
+namespace fp4d = basalt::prefill::int8_dense;   // Vega 20: the same products with int8 activations
+#else
 namespace fp4d = basalt::prefill::fp4_dense;
+#endif
 
 // One allocation carved into the chunk's buffers; with no base it only counts, so the sizing and the allocation agree.
 struct PromptPath::Carve {
@@ -50,6 +55,9 @@ void PromptPath::layout(Carve& c, const Geometry& g, bool drafter, bool has_stq,
     qg_ = c.take<float>(C * (2 * qd + 2 * kd));
     att_ = c.take<float>(C * qd);
     const size_t attn_pool_bytes = c.at - qp_at;
+#if defined(BASALT_V20)
+    attw_ = c.take<float>(attn_prompt_scratch_floats((int) C, g.n_head));
+#endif
     a4_ = c.take<uint8_t>(fp4d::act_bytes((int64_t) C, (int64_t) std::max(E, qd))), a4d_ = c.take<uint8_t>(fp4d::act_bytes((int64_t) C, (int64_t) F));
     gs_ = c.take<float>(C), gsd_ = c.take<float>(C);
     if (has_stq) {
@@ -225,6 +233,10 @@ void PromptPath::chunk(const int32_t* tokens, int rows, int64_t pos0, const std:
 // The drafter's products: the release's NVFP4 weights against bf16 rows on the BF16 tensor cores (cuBLAS, FP32
 // accumulation) from the matrix's values written out as bf16 for the call (exact), its tensor scale applied to the sums.
 void PromptPath::product(const Mat& w, float* y, int64_t ld, const void* act, int rows, cudaStream_t st) {
+#if defined(BASALT_V20)
+    bk::v20::quantize(static_cast<const uint16_t*>(act), w.K, w.K, rows, wb_, st);
+    fp4d::product(w.w, w.scale, w.rows, w.K, wb_, nullptr, rows, y, ld, false, st);
+#else
 #if defined(BASALT_BACKEND_HIP)
     if (!main_bits_ && bf16_gemm_scaled_nvfp4(rows, (int) w.rows, (int) w.K, w.scale, w.w, act, y, ld, st)) return;
     if (!wb_) throw std::runtime_error("museglimmer prompt: fused NVFP4 bf16_gemm_scaled unavailable and wb_ not allocated");
@@ -243,6 +255,7 @@ void PromptPath::product(const Mat& w, float* y, int64_t ld, const void* act, in
                                           (int) w.K, act, CUDA_R_16BF, (int) w.K, zero_, y, CUDA_R_32F, (int) ld,
                                           CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
     if (e != CUBLAS_STATUS_SUCCESS) throw std::runtime_error("museglimmer prompt: cuBLAS status " + std::to_string((int) e));
+#endif
 }
 
 void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* pos, const std::vector<SegKv>& caches,
@@ -277,7 +290,7 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
         attn_prep(p, rows, st);
         AttnPrompt a;
         a.q = qp_, a.pos0 = pos0, a.gate = qg_ + qd, a.ld_gate = QG, a.sh = s, a.kv_type = m.layer_kv_type(l), a.kv = caches[(size_t) l];
-        a.out = att_;
+        a.out = att_, a.scratch = attw_;
         attn_prompt(a, rows, st);
         if (w.stq_o.blob) {
             stq_prompt_gemm(dense_of(w.stq_o), att_, false, tmp_, E, rows, stq_, st);

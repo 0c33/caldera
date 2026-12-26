@@ -95,6 +95,7 @@ private:
     int32_t* io_ = nullptr;            // device: the same
     float *x_ = nullptr, *tmp_ = nullptr, *mlp_ = nullptr;     // [C][E]
     float *qg_ = nullptr, *qp_ = nullptr, *att_ = nullptr;      // [C][qgkv rows], [C][n_head hd] x 2
+    float* attw_ = nullptr;                                     // BASALT_V20: attn_prompt_scratch_floats
     void* a4_ = nullptr;                                        // a product's FP4 input [C][max(n_embd, qd)]
     float* gs_ = nullptr;                                       // and its token scales [C]
     void* a4d_ = nullptr;                                       // the SwiGLU as the down product's FP4 input [C][n_ff]

@@ -45,4 +45,9 @@ __device__ __forceinline__ Split split_of(int pos, int window) {
 // The chunks of every row (`a.max_keys` bounds the grid) into a.scratch, on the tensor cores (attn_mma.cu).
 void attn_chunks(const Attn& a, int rows, cudaStream_t st);
 
+#if defined(BASALT_V20)
+// The whole decode attention on gfx906 (attn_v20.cu); false: a shape or cache format it does not take, nothing launched.
+bool attn_decode_v20(const Attn& a, int rows, void* stream);
+#endif
+
 }  // namespace basalt::models::museglimmer

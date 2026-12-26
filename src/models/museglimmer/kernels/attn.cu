@@ -307,6 +307,18 @@ size_t attn_scratch_floats(int rows, int n_head, int hd) { return (size_t) rows 
 
 void attn_decode(const Attn& a, int rows, void* stream) {
     if (rows <= 0) return;
+#if defined(BASALT_V20)
+    check_shape(a.sh);
+    if (attn_decode_v20(a, rows, stream)) {
+        check("attn_decode");
+        return;
+    }
+#endif
+    attn_decode_generic(a, rows, stream);
+}
+
+void attn_decode_generic(const Attn& a, int rows, void* stream) {
+    if (rows <= 0) return;
     check_shape(a.sh);
     cudaStream_t st = (cudaStream_t) stream;
     attn_chunks(a, rows, st);

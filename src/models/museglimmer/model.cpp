@@ -16,6 +16,7 @@
 #include "basalt/core/mapped_table.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/core/start_refusal.hpp"
+#include "basalt/kernels/nvfp4_v20.hpp"
 #include "basalt/kernels/nvfp4_planes.hpp"
 #include "basalt/log.hpp"
 #include "basalt/platform/file.hpp"
@@ -154,7 +155,48 @@ void window_workspace(const Geometry& g, size_t& partial, size_t& tickets) {
 
 MuseGlimmerModel::MuseGlimmerModel() = default;
 
+// Vega 20: every loaded matrix its products read, into the tiles they take (nvfp4_v20.hpp); `put` false forgets them. The token table
+// keeps its planes: its rows are looked up.
+void MuseGlimmerModel::tile_weights(bool put) {
+#if defined(BASALT_V20)
+    namespace v20 = basalt::kernels::v20;
+    const auto one = [&](const Mat& m) {
+        if (!m.w || m.w == embd_.w) return;
+        if (!put) return v20::forget(m.w);
+        for (const auto& [d, p] : dev_)
+            if (p == m.w) {
+                const core::OnDevice on(d);
+                v20::tile_nvfp4(m.w, m.rows, m.K);
+            }
+    };
+    for (const LayerWeights& w : layers_)
+        for (const Mat* m : {&w.qgkv, &w.o, &w.gate, &w.up, &w.down}) one(*m);
+    one(head_);
+    if (draft_) {
+        for (const Mat& m : draft_->fc) one(m);
+        for (const DraftLayer& l : draft_->layers)
+            for (const Mat* m : {&l.q, &l.k, &l.v, &l.o, &l.gate, &l.up, &l.down}) one(*m);
+        // the convolutions' kernel projections and the selector's (BF16), as int8: they only shape drafts
+        const int64_t E = pack_.geo.n_embd, dyn = 4 * E / draft_->g.conv_group;
+        const auto bf16 = [&](const uint16_t* w, int64_t rows) {
+            if (!w) return;
+            if (!put) return v20::forget(w);
+            for (const auto& [d, p] : dev_)
+                if (p == w) {
+                    const core::OnDevice on(d);
+                    v20::tile_bf16(w, rows, E);
+                }
+        };
+        for (const DraftLayer& l : draft_->layers) bf16(l.conv_a, dyn), bf16(l.conv_f, dyn);
+        bf16(draft_->sel_h, draft_->g.rank);
+    }
+#else
+    (void) put;
+#endif
+}
+
 MuseGlimmerModel::~MuseGlimmerModel() {
+    tile_weights(false);
     for (cudaStream_t s : clear_streams_)
         if (s) cudaStreamDestroy(s);
     for (const auto& [d, p] : dev_) {
@@ -483,6 +525,7 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
 
 model::Result MuseGlimmerModel::attach(const model::LoadRequest& req, std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
     const int cards = cut_.cards();
+    tile_weights(true);
     clear_streams_.assign((size_t) cards, nullptr);
     for (int c = 0; c < cards; ++c) {
         const core::OnDevice on(device_of(c));

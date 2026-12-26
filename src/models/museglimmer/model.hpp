@@ -24,7 +24,11 @@ namespace basalt::models::museglimmer {
 
 constexpr int64_t kDefaultContext = 8192;
 /// Rows of a prompt chunk (prompt.hpp).
+#if defined(BASALT_V20)
+constexpr int kChunk = 256;    // its products are as fast on 256 rows as on more, and a split's cards fall into step sooner
+#else
 constexpr int kChunk = 1024;
+#endif
 /// Positions a window layer's ring holds past its window: at least a chunk, and what a session may go back.
 constexpr int kRingSlack = 1024;
 static_assert(kRingSlack >= kChunk);
@@ -135,6 +139,7 @@ private:
     model::ModelDesc desc_;
     model::LoadRequest flags_;
     std::vector<LayerWeights> layers_;
+    void tile_weights(bool put);
     std::vector<std::pair<int, void*>> dev_; ///< every device allocation and its device, freed with the model
     int load_dev_ = 0;                       ///< the device mat()/norm()/device_buf() allocate on (the layer's card)
     Mat embd_, head_;

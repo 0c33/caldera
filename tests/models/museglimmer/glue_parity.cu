@@ -220,7 +220,7 @@ void merge(int rows, int window, int pos0, mg::KvType kt, std::mt19937& g) {
     if (kt != mg::KvType::F16) a.kv.c[0].cs = a.kv.c[0].vcs = cb;
     a.max_keys = window > 0 ? window : cap;
     a.scratch = scr, a.act = ab;
-    mg::attn_decode(a, rows, nullptr);
+    mg::attn_decode_generic(a, rows, nullptr);
     ref_merge<<<rows * H, 128>>>(scr, dp, dg, H * hd, H, window, aa);
     char what[64];
     std::snprintf(what, sizeof what, "merge kv %d window %d pos %d", (int) kt, window, pos0);
@@ -230,7 +230,7 @@ void merge(int rows, int window, int pos0, mg::KvType kt, std::mt19937& g) {
         mg::Attn one = a;
         one.q = dq + (size_t) r * H * hd, one.pos = dp + r, one.gate = dg + (size_t) r * H * hd;
         one.act = aa + (size_t) r * H * hd;
-        mg::attn_decode(one, 1, nullptr);
+        mg::attn_decode_generic(one, 1, nullptr);
     }
     std::snprintf(what, sizeof what, "rows alone kv %d window %d pos %d", (int) kt, window, pos0);
     ok(what, rows, aa, ab, (size_t) rows * H * hd * 2);

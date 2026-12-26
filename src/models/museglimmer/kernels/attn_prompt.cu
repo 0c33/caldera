@@ -1022,8 +1022,18 @@ void launch(PromptArgs a, int rows, int G, cudaStream_t st) {
 
 }  // namespace
 
+#if defined(BASALT_V20)
+// The prompt attention on gfx906 (attn_v20.cu); false: a shape or cache format it does not take, or no scratch, nothing launched.
+bool attn_prompt_v20(const AttnPrompt& a, int rows, void* stream);
+#endif
 void attn_prompt(const AttnPrompt& p, int rows, void* stream) {
     if (rows <= 0) return;
+#if defined(BASALT_V20)
+    if (attn_prompt_v20(p, rows, stream)) {
+        if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess) throw std::runtime_error(std::string("museglimmer attn_prompt: ") + cudaGetErrorString(e));
+        return;
+    }
+#endif
     const int G = p.sh.n_kv > 0 ? p.sh.n_head / p.sh.n_kv : 0;
     const cudaStream_t st = (cudaStream_t) stream;
     constexpr int F16 = (int) KvType::F16, I8 = (int) KvType::I8, F8 = (int) KvType::F8, N4 = (int) KvType::N4;
