@@ -165,6 +165,12 @@ class PreTokenizer(unittest.TestCase):
         for text in CORPUS:
             self.assertEqual(glm4._split(text), glm5._split(text), text[:20])
 
+    def test_museglimmer_is_the_o200k_split(self):
+        tk = self.make("museglimmer")
+        self.assertTrue(tk.ignore_merges)
+        self.assertEqual(tk._split("unit 282 at 1234567"), ["unit", " ", "282", " at", " ", "123", "456", "7"])   # threes from the left
+        self.assertEqual(tk._split("it's HTTPServer"), ["it's", " HTTPServer"])   # the contraction stays with its word
+
     def test_mistral5_and_tekken_split_digits_from_the_right(self):
         for pre in ("mistral5", "tekken"):
             tokens = list(T.BYTE_TO_UNICODE.values()) + ["026", "123", "456"]
