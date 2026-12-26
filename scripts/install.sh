@@ -6,7 +6,7 @@ MIN_CMAKE_VERSION="3.30.0"
 
 ARCH=""
 ALL_RDNA=0
-MODELS="all"
+MODELS=""
 BUILD_DIR="build-hip"
 PRESET=""
 SKIP_DOCTOR=0
@@ -19,7 +19,7 @@ Options:
   --arch <targets>     Explicit HIP GPU target(s), semicolon-separated (e.g. gfx1201)
   --all-rdna           Build fat binary for all supported RDNA 2 / 3 / 3.5 / 4 GPUs:
                        gfx1030;gfx1031;gfx1032;gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201
-  --models <list>      Value for -DBASALT_MODELS (default: all)
+  --models <list>      Value for -DBASALT_MODELS (default: all; museglimmer on Vega 20, gfx906)
   --build-dir <dir>    Build directory when configuring directly (default: build-hip)
   --preset <name>      Use a specific CMake configure/build preset (e.g. hip-release)
   --skip-doctor        Skip running 'bin/caldera doctor' after build
@@ -163,7 +163,7 @@ detect_gpu_archs() {
   fi
 
   local -a found=()
-  local line
+  local line vega20=0
   while IFS= read -r line; do
     line="${line//$'\r'/}"
     [[ -n "${line}" ]] || continue
@@ -181,11 +181,14 @@ detect_gpu_archs() {
           found+=("${line}")
         fi
         ;;
+      gfx906) vega20=1 ;;   # built alone, and only where no RDNA card is found
     esac
   done <<< "${raw}"
 
   if [[ "${#found[@]}" -eq 0 ]]; then
-    return 1
+    [[ "${vega20}" -eq 1 ]] || return 1
+    echo "gfx906"
+    return 0
   fi
 
   local IFS=';'
@@ -202,7 +205,14 @@ else
   if TARGET_ARCHS="$(detect_gpu_archs)"; then
     info "auto-detected GPU target(s): ${TARGET_ARCHS}"
   else
-    die "no supported RDNA 2 / 3 / 3.5 / 4 GPU detected via rocm_agent_enumerator. Pass --arch <gfx...> or --all-rdna."
+    die "no supported RDNA 2 / 3 / 3.5 / 4 or Vega 20 GPU detected via rocm_agent_enumerator. Pass --arch <gfx...> or --all-rdna."
+  fi
+fi
+if [[ -z "${MODELS}" ]]; then
+  MODELS="all"
+  if [[ "${TARGET_ARCHS}" == "gfx906" ]]; then
+    MODELS="museglimmer"
+    info "Vega 20 (gfx906): building Muse Glimmer, the model its kernels are written for"
   fi
 fi
 

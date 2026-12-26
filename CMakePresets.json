@@ -67,6 +67,16 @@
       }
     },
     {
+      "name": "hip-vega20",
+      "displayName": "HIP Release (Vega 20: gfx906, Muse Glimmer)",
+      "inherits": "hip-base",
+      "cacheVariables": {
+        "BASALT_HIP_ARCHES": "gfx906",
+        "CMAKE_HIP_ARCHITECTURES": "gfx906",
+        "BASALT_MODELS": "museglimmer"
+      }
+    },
+    {
       "name": "hip-all-rdna",
       "displayName": "HIP Release (All RDNA 2 / 3 / 3.5 / 4)",
       "inherits": "hip-base",
@@ -96,6 +106,10 @@
     {
       "name": "hip-rdna2",
       "configurePreset": "hip-rdna2"
+    },
+    {
+      "name": "hip-vega20",
+      "configurePreset": "hip-vega20"
     },
     {
       "name": "hip-all-rdna",
@@ -136,6 +150,13 @@
       "steps": [
         { "type": "configure", "name": "hip-rdna2" },
         { "type": "build", "name": "hip-rdna2" }
+      ]
+    },
+    {
+      "name": "hip-vega20",
+      "steps": [
+        { "type": "configure", "name": "hip-vega20" },
+        { "type": "build", "name": "hip-vega20" }
       ]
     },
     {

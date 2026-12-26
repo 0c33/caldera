@@ -4,6 +4,8 @@
 
 A single-binary, zero-dependency AMD ROCm/HIP inference engine and OpenAI-compatible server for large language models, built for AMD Radeon GPUs (RDNA 4, RDNA 3.5, RDNA 3, and RDNA 2) on Linux and Windows.
 
+> **This fork adds Vega 20 (`gfx906`): Instinct MI50 / MI60, Radeon VII and Radeon Pro VII.** It runs Muse Glimmer 1.5 30B split over two 16 GB cards, with kernels written for them: [docs/vega20.md](docs/vega20.md). Everything else is [Caldera](https://github.com/yassinsolim/caldera)'s.
+
 Forked from [Basalt](https://github.com/jesdga95/basalt), with custom HIP/WMMA kernels, RDNA 2/3/3.5/4 multi-architecture support, calibrated NVFP4 and sub-4-bit STQ packs, and an embedded web chat UI.
 
 <p align="center">
@@ -25,6 +27,7 @@ Forked from [Basalt](https://github.com/jesdga95/basalt), with custom HIP/WMMA k
 | **RDNA 3.5** | `gfx1151`, `gfx1150` | Ryzen AI 9 HX 370 / Radeon 890M, Strix Halo | Supported (UMA iGPU) |
 | **RDNA 3** | `gfx1100`, `gfx1101`, `gfx1102`, `gfx1103` | RX 7900 XTX (24 GB), RX 7900 XT (20 GB), RX 7800 XT (16 GB); `gfx1102` (RX 7600 / 7600 XT) and `gfx1103` (Radeon 780M iGPU) share the RDNA 3 WMMA path | Full support (`gfx1102`/`gfx1103` community-tested) |
 | **RDNA 2** | `gfx1030` (`gfx1031`, `gfx1032` in `hip-rdna2`) | Radeon PRO V620 (32 GB), RX 6800 / 6800 XT / 6900 XT (`gfx1030`); RX 6700 XT (`gfx1031`) and RX 6600 XT (`gfx1032`) build targets included | Supported on `gfx1030` (Gemma 4, Inkling 2) |
+| **Vega 20** | `gfx906` | 2x Radeon Pro VII (16 GB) | This fork: Muse Glimmer 1.5 30B only, Linux ([details](docs/vega20.md)) |
 
 ## Benchmarks at a Glance
 
@@ -64,7 +67,7 @@ cd caldera
 ./scripts/install.sh
 ```
 
-Or use a CMake workflow preset (`hip-rdna4`, `hip-rdna35`, `hip-rdna3`, `hip-rdna2`, or `hip-all-rdna`):
+Or use a CMake workflow preset (`hip-rdna4`, `hip-rdna35`, `hip-rdna3`, `hip-rdna2`, `hip-vega20`, or `hip-all-rdna`):
 
 ```sh
 cmake --workflow --preset hip-rdna4
